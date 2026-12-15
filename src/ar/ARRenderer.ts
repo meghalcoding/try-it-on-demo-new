@@ -40,6 +40,10 @@ export interface ARRendererOptions extends PoseSmoothingOptions {
   readonly onContextError?: (message: string) => void
   /** Non-fatal errors from the per-frame update. The render loop keeps running. */
   readonly onRuntimeError?: (message: string) => void
+  /** MSAA. Off on low-end devices; fixed for the WebGL context's lifetime. */
+  readonly antialias?: boolean
+  /** Upper bound for the drawing-buffer pixel ratio (default 2). */
+  readonly maxPixelRatio?: number
 }
 
 /** Renderer camera vertical FOV when tracker-matching is off (original behaviour). */
@@ -94,6 +98,7 @@ export class ARRenderer {
   private backgroundVideo: HTMLVideoElement | null = null
   private backgroundTexture: THREE.Texture | null = null
   private lastFrameLockedRenderMs = -Infinity
+  private maxPixelRatio = 2
   private readonly glassesAnchor: GlassesAnchor
   private readonly faceOccluder: FaceOccluder
   private readonly foreground: ForegroundOcclusion
@@ -133,6 +138,9 @@ export class ARRenderer {
     this.onContextError = options.onContextError
     this.onRuntimeError = options.onRuntimeError
     this.poseSmoother = new PoseSmoother(options)
+    if (options.maxPixelRatio !== undefined && options.maxPixelRatio > 0) {
+      this.maxPixelRatio = options.maxPixelRatio
+    }
     this.glassesAnchor = new GlassesAnchor()
     this.faceOccluder = new FaceOccluder()
     this.foreground = new ForegroundOcclusion()
@@ -165,10 +173,11 @@ export class ARRenderer {
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       alpha: true,
-      antialias: true,
+      antialias: options.antialias ?? true,
+      powerPreference: 'high-performance',
       preserveDrawingBuffer: true,
     })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    this.renderer.setPixelRatio(this.effectivePixelRatio())
     this.renderer.setClearColor(0x000000, 0)
     // Shadow maps are only rendered while a shadow-casting light is active
     // (ContactShadow toggles that), so leaving this enabled costs nothing idle.
@@ -215,7 +224,7 @@ export class ARRenderer {
       return
     }
 
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    this.renderer.setPixelRatio(this.effectivePixelRatio())
     this.renderer.setSize(width, height, false)
     this.surfaceWidth = width
     this.surfaceHeight = height
@@ -224,6 +233,24 @@ export class ARRenderer {
     this.camera.aspect = width / height
     this.applyCameraModel()
     this.syncForegroundGeometry()
+  }
+
+  /**
+   * Caps the drawing-buffer resolution. Shading cost scales with the square
+   * of this, so it is the main lever for slower GPUs.
+   */
+  setMaxPixelRatio(pixelRatio: number): void {
+    if (!(pixelRatio > 0) || pixelRatio === this.maxPixelRatio) return
+    this.maxPixelRatio = pixelRatio
+    this.resize()
+  }
+
+  getPixelRatio(): number {
+    return this.renderer.getPixelRatio()
+  }
+
+  private effectivePixelRatio(): number {
+    return Math.min(window.devicePixelRatio || 1, this.maxPixelRatio)
   }
 
   getScene(): THREE.Scene {
