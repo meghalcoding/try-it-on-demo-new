@@ -236,7 +236,7 @@ export class ARRenderer {
   }
 
   private effectivePixelRatio(): number {
-    return Math.min(window.devicePixelRatio || 1, this.maxPixelRatio)
+    return Math.min(devicePixelRatio || 1, this.maxPixelRatio)
   }
 
   getScene(): THREE.Scene {
