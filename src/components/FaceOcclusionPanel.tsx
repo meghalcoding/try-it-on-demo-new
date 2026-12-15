@@ -278,7 +278,6 @@ export function FaceOcclusionPanel({
           <h3 className="occlusion-section">Hair, hands and objects</h3>
           {renderToggle('foregroundMaskEnabled', 'Foreground mask', 'Downloads a ~16 MB segmentation model on first use.')}
           <div className="calibration-panel__controls">{MASK_SLIDERS.map(renderSlider)}</div>
-          {renderToggle('debugShowMask', 'Show mask overlay', 'Tints what will hide the glasses, exactly as applied.')}
 
           <h3 className="occlusion-section">Shadows and light</h3>
           {renderToggle('contactShadowsEnabled', 'Contact shadows', 'Adds a shadow pass; disable on slow devices.')}
@@ -288,9 +287,6 @@ export function FaceOcclusionPanel({
           <h3 className="occlusion-section">Camera model</h3>
           {renderToggle('matchTrackerCamera', 'Match tracker camera', 'Renderer FOV follows the tracker’s virtual camera. Changes on-screen glasses size by a few %.')}
           <div className="calibration-panel__controls">{CAMERA_SLIDERS.map(renderSlider)}</div>
-
-          <h3 className="occlusion-section">Diagnostics</h3>
-          {renderToggle('debugShowOccluders', 'Show occluder volumes', 'Outlines the face, head and ear depth volumes over the video.')}
         </>
       )}
 

@@ -141,6 +141,33 @@ verifies that adding these volumes strictly increases (never decreases) how
 much of a synthetic far-side temple arm is hidden as yaw increases, and that
 the near-side arm becomes *more* visible as it swings toward the camera.
 
+### Temple arm fitting (arms reach the ears)
+
+Even with graduated clearance, arms were still cut off well before the ear on
+live heads. Measuring the catalog frames in face-local space showed why: once
+the frame front is fitted to the face, the arms sit at |x| ≈ 6.3 cm, but the
+canonical head is 7.2 cm wide at the temple and 7.7 cm at the ear front. The
+arms ran 1–1.5 cm *inside* the face and head volumes, so no reasonable push
+could save them.
+
+`occlusion/TempleArmVisibility.ts` patches the glasses' own materials (like
+`ForegroundOcclusion`) with two pieces:
+
+- **Fit (vertex shader):** behind the hinge, each arm is splayed outward to
+  lie just outside the head surface by the ear, and lengthened (never
+  shortened) so the tip ends behind the ear. The frame front is untouched.
+- **Visibility (fragment shader):** a near-side arm fragment in front of the
+  ear, seen from outside the arm's own plane, cannot be covered by anything on
+  a real head, so it is depth-tested 2.5 cm closer to the camera. The far-side
+  arm and everything behind the ear front keep the normal depth test, so the
+  head still hides the far arm and the ear still hides the arm where it tucks
+  behind it.
+
+Both rules have tested JS twins (`TempleArmVisibility.test.ts`). A headless
+Chromium render of all four catalog frames with a synthetic face at 30° and
+60° yaw showed the near-side arm going from cut off mid-way to continuous up
+to the ear, with the frame front and the far-side arm unchanged.
+
 ## Rule 2 & 3 — Hair, hand and object occlusion
 
 The face depth mesh only knows about the face itself; it cannot know about
@@ -332,5 +359,6 @@ Vitest can exercise), and should be re-run on a real device before shipping:
 
 Live camera testing (real hair, real hands, real lighting, real head turns)
 has not been performed as part of this change and is the natural next step
-before shipping — see the panel's `mode` toggle and `debugShow*` flags, which
-exist specifically to make that comparison and debugging easy.
+before shipping — see the panel's `mode` toggle, which exists to make that
+comparison easy. (The on-screen occluder and mask debug overlays were removed
+along with the face-mesh overlay to keep the runtime lean.)

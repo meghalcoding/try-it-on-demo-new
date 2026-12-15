@@ -42,12 +42,12 @@ describe('normalizeFaceOcclusionSettings', () => {
       enabled: 'yes' as unknown as boolean,
       mode: 'quantum' as unknown as 'hardened',
       hairOcclusionStrength: 'lots' as unknown as number,
-      debugShowMask: 1 as unknown as boolean,
+      foregroundMaskEnabled: 1 as unknown as boolean,
     })
     expect(result.enabled).toBe(DEFAULT_FACE_OCCLUSION_SETTINGS.enabled)
     expect(result.mode).toBe(DEFAULT_FACE_OCCLUSION_SETTINGS.mode)
     expect(result.hairOcclusionStrength).toBe(DEFAULT_FACE_OCCLUSION_SETTINGS.hairOcclusionStrength)
-    expect(result.debugShowMask).toBe(DEFAULT_FACE_OCCLUSION_SETTINGS.debugShowMask)
+    expect(result.foregroundMaskEnabled).toBe(DEFAULT_FACE_OCCLUSION_SETTINGS.foregroundMaskEnabled)
   })
 
   it('accepts a legitimate partial override (e.g. a v1 exported file)', () => {

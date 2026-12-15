@@ -208,7 +208,7 @@ Current milestone: Stakeholder Demo — Task 02 of 3.
 Completed:
 - Replaced the always-visible calibration sidebar with a bottom-anchored expandable diagnostics drawer.
 - Added live UI status cards sourced from existing camera, tracking, product-loading, calibration, and occlusion state.
-- Relocated save-fit (local calibration JSON export) and face-mesh developer testing controls into the drawer.
+- Relocated save-fit (local calibration JSON export) into the drawer (the face-mesh developer overlay was later removed).
 - Added responsive, independently scrollable glassmorphism drawer styling.
 
 In progress:

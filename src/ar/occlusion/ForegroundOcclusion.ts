@@ -8,8 +8,7 @@ const MAX_SHIFT = 0.15
 /**
  * Shared GLSL. `fgOcclusion()` returns 0..1: how much of the pixel under the
  * current fragment is covered by hair / a hand / an object that is in front
- * of the face. It is used both to fade the glasses and by the debug overlay,
- * so the overlay shows exactly what the glasses will do.
+ * of the face. It is used to fade the glasses.
  *
  * Mapping (see maskMath.screenToMaskUv for the tested JS twin):
  *   gl_FragCoord (bottom-left, device px) -> top-left px -> cover-crop into the
@@ -91,9 +90,6 @@ export class ForegroundOcclusion {
   private lastVersion = -1
   private hasMask = false
   private settingsEnabled = true
-  private debugRequested = false
-  private readonly debugMesh: THREE.Mesh
-  private readonly debugMaterial: THREE.ShaderMaterial
 
   constructor() {
     this.classTexture = ForegroundOcclusion.makeTexture(1, 1, THREE.RGBAFormat)
@@ -109,35 +105,10 @@ export class ForegroundOcclusion {
       uFgStrength: { value: new THREE.Vector3(0.85, 0.9, 0.7) },
       uFgReach: { value: 0.35 },
     }
-
-    this.debugMaterial = new THREE.ShaderMaterial({
-      uniforms: this.uniforms,
-      vertexShader: /* glsl */ `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
-      fragmentShader: /* glsl */ `
-        ${OCCLUSION_GLSL}
-        void main() {
-          float o = fgOcclusion();
-          gl_FragColor = vec4(1.0, 0.1, 0.35, 0.55 * o);
-        }
-      `,
-      transparent: true,
-      depthTest: false,
-      depthWrite: false,
-    })
-    this.debugMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.debugMaterial)
-    this.debugMesh.name = 'ForegroundMaskDebug'
-    this.debugMesh.frustumCulled = false
-    this.debugMesh.renderOrder = 1000
-    this.debugMesh.visible = false
-  }
-
-  getDebugObject(): THREE.Object3D {
-    return this.debugMesh
   }
 
   setSettings(settings: FaceOcclusionSettings): void {
     this.settingsEnabled = settings.enabled && settings.foregroundMaskEnabled
-    this.debugRequested = settings.debugShowMask
     const strength = this.uniforms.uFgStrength.value as THREE.Vector3
     strength.set(
       settings.hairOcclusionStrength,
@@ -218,14 +189,11 @@ export class ForegroundOcclusion {
   dispose(): void {
     this.classTexture.dispose()
     this.gateTexture.dispose()
-    this.debugMaterial.dispose()
-    this.debugMesh.geometry.dispose()
   }
 
   private syncEnabled(): void {
     const active = this.isActive()
     this.uniforms.uFgEnabled.value = active ? 1 : 0
-    this.debugMesh.visible = active && this.debugRequested
   }
 
   private patchMaterial(material: THREE.Material): void {

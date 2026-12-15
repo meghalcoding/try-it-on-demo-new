@@ -88,16 +88,3 @@ export function setFaceDepthPush(material: THREE.ShaderMaterial, pushNearCm: num
   material.uniforms.uPushNear.value = pushNearCm
   material.uniforms.uPushFar.value = pushFarCm
 }
-
-/** Translucent overlay used only by the "show occluders" diagnostic. */
-export function createDebugMaterial(color: number, wireframe: boolean): THREE.MeshBasicMaterial {
-  return new THREE.MeshBasicMaterial({
-    color,
-    transparent: true,
-    opacity: wireframe ? 0.9 : 0.28,
-    wireframe,
-    depthWrite: false,
-    depthTest: false,
-    side: THREE.DoubleSide,
-  })
-}

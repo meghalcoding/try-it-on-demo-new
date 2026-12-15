@@ -86,10 +86,6 @@ export interface FaceOcclusionSettings {
   /** Make the renderer camera reproduce the tracker's projection (see TrackerProjection). */
   readonly matchTrackerCamera: boolean
   readonly trackerVerticalFovDeg: number
-
-  // ---- v2: diagnostics -----------------------------------------------------
-  readonly debugShowOccluders: boolean
-  readonly debugShowMask: boolean
 }
 
 export interface Range {
@@ -163,9 +159,6 @@ export const DEFAULT_FACE_OCCLUSION_SETTINGS: FaceOcclusionSettings = Object.fre
   // heavily cover-cropped and a fixed 60° FOV makes the glasses undersized.
   matchTrackerCamera: true,
   trackerVerticalFovDeg: 63,
-
-  debugShowOccluders: false,
-  debugShowMask: false,
 })
 
 const BOOLEAN_KEYS = [
@@ -177,8 +170,6 @@ const BOOLEAN_KEYS = [
   'contactShadowsEnabled',
   'lightingMatchEnabled',
   'matchTrackerCamera',
-  'debugShowOccluders',
-  'debugShowMask',
 ] as const
 
 /**
