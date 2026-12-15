@@ -7,6 +7,8 @@ import {
   type PoseSmoothingSettings,
 } from './PoseSmoother'
 import { GlassesAnchor } from './GlassesAnchor'
+import { PoseStabilizer, type PoseStabilizerParams } from './OneEuroFilter'
+import { computeBackgroundCoverTransform } from './videoBackground'
 import { FaceOccluder, type FaceOccluderDiagnostics } from './FaceOccluder'
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision'
 import {
@@ -48,6 +50,13 @@ const FIT_INTERVAL_MS = 400
 const CLEARANCE_HALF_LIFE_S = 0.4
 const CLEARANCE_DEADBAND_CM = 0.04
 const RUNTIME_ERROR_INTERVAL_MS = 1000
+/**
+ * In frame-locked mode the tracker drives rendering. If no tracked frame has
+ * been drawn for this long (tracker still loading, tab throttled, inference
+ * stalled) the animation-frame loop draws the live video instead so the view
+ * never freezes.
+ */
+const FRAME_LOCK_STALE_MS = 150
 
 export interface OcclusionStatus {
   readonly occluder: FaceOccluderDiagnostics
@@ -79,6 +88,12 @@ export class ARRenderer {
   private readonly camera: THREE.PerspectiveCamera
   private readonly renderer: THREE.WebGLRenderer
   private readonly poseSmoother: PoseSmoother
+  private readonly poseStabilizer = new PoseStabilizer()
+  private poseStabilizationEnabled = true
+  private latestRawFacePose: FacePose | null = null
+  private backgroundVideo: HTMLVideoElement | null = null
+  private backgroundTexture: THREE.Texture | null = null
+  private lastFrameLockedRenderMs = -Infinity
   private readonly glassesAnchor: GlassesAnchor
   private readonly faceOccluder: FaceOccluder
   private readonly foreground: ForegroundOcclusion
@@ -281,6 +296,64 @@ export class ARRenderer {
     this.poseSmoother.setSettings(settings)
   }
 
+  /**
+   * Adaptive One Euro stabilisation of each tracker observation. On by
+   * default: removes rest jitter while staying responsive during fast motion.
+   */
+  setPoseStabilizationEnabled(enabled: boolean): void {
+    if (enabled === this.poseStabilizationEnabled) return
+    this.poseStabilizationEnabled = enabled
+    this.poseStabilizer.reset()
+  }
+
+  setPoseStabilizerParams(params: PoseStabilizerParams): void {
+    this.poseStabilizer.setParams(params)
+  }
+
+  /**
+   * Frame-locked compositing. When a video is supplied, the camera image is
+   * drawn into this WebGL canvas as the scene background, and
+   * renderTrackedFrame() draws that exact video frame together with the pose
+   * tracked from it. The glasses and the face therefore always come from the
+   * same camera frame, which removes the 1–2 frame "glasses trail the face"
+   * lag of overlaying a canvas on a live <video> element. Pass null to go
+   * back to a transparent overlay.
+   */
+  setFrameSyncedVideo(video: HTMLVideoElement | null): void {
+    if (video === this.backgroundVideo) return
+    this.backgroundVideo = video
+    this.lastFrameLockedRenderMs = -Infinity
+    this.backgroundTexture?.dispose()
+    this.backgroundTexture = null
+    this.scene.background = null
+
+    if (video) {
+      // VideoTexture (not Texture) so three.js sizes the GPU storage from the
+      // video's intrinsic size and re-uploads it without reallocating. The
+      // upload always reads the video's current frame at render time, which
+      // inside renderTrackedFrame() is the frame that was just tracked.
+      const texture = new THREE.VideoTexture(video)
+      texture.colorSpace = THREE.SRGBColorSpace
+      this.backgroundTexture = texture
+    }
+  }
+
+  isFrameSynced(): boolean {
+    return this.backgroundVideo !== null
+  }
+
+  /**
+   * Draws the current video frame with the latest pose immediately. Call it
+   * from the tracker's video-frame callback, right after the pose for that
+   * frame was set, so the frame that was analysed is the frame that is shown.
+   */
+  renderTrackedFrame(): void {
+    if (!this.running || !this.backgroundVideo) return
+    const now = performance.now()
+    this.lastFrameLockedRenderMs = now
+    this.renderFrame(now)
+  }
+
   setGlassesCalibration(calibration: Calibration): void {
     this.glassesCalibration = Object.freeze({ ...calibration })
     // A new calibration invalidates the fit measurement.
@@ -346,7 +419,9 @@ export class ARRenderer {
       return
     }
 
-    const pose = this.latestFacePose
+    // The occluder personalises the face surface from landmarks relative to
+    // the pose of the SAME frame, so it gets the unfiltered pose.
+    const pose = this.latestRawFacePose
     if (pose && pose.timestampMs !== this.lastIngestedTimestamp) {
       this.lastIngestedTimestamp = pose.timestampMs
       try {
@@ -359,10 +434,14 @@ export class ARRenderer {
   }
 
   setFacePose(pose: FacePose | null): void {
-    this.latestFacePose = pose
+    this.latestRawFacePose = pose
+    this.latestFacePose = pose && this.poseStabilizationEnabled
+      ? this.poseStabilizer.filter(pose)
+      : pose
 
     if (pose === null) {
       this.poseSmoother.reset()
+      this.poseStabilizer.reset()
       this.faceOccluder.reset()
       this.lastIngestedTimestamp = Number.NaN
       this.model && (this.model.visible = false)
@@ -374,9 +453,12 @@ export class ARRenderer {
     this.resizeObserver?.disconnect()
     this.resizeObserver = null
     this.latestFacePose = null
+    this.latestRawFacePose = null
     this.latestFaceLandmarks = null
     this.glassesCalibration = null
     this.poseSmoother.reset()
+    this.poseStabilizer.reset()
+    this.setFrameSyncedVideo(null)
 
     this.canvas.removeEventListener('webglcontextlost', this.handleContextLost)
     this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored)
@@ -471,29 +553,65 @@ export class ARRenderer {
         return
       }
 
-      const deltaSeconds = this.previousRenderTimeMs === null
-        ? 0
-        : Math.max(0, (timestampMs - this.previousRenderTimeMs) / 1000)
-      this.previousRenderTimeMs = timestampMs
+      // In frame-locked mode the tracker's video-frame callback renders; this
+      // loop only takes over while tracked frames are not arriving.
+      const frameLockedActive =
+        this.backgroundVideo !== null && performance.now() - this.lastFrameLockedRenderMs < FRAME_LOCK_STALE_MS
 
-      if (!this.contextLost) {
-        // A failure in one frame's update must never stop the loop: previously
-        // an exception here skipped scheduleRender() and froze the overlay.
-        try {
-          this.updateModel(deltaSeconds)
-        } catch (error) {
-          this.reportRuntimeError('AR update failed', error)
-        }
-
-        try {
-          this.renderer.render(this.scene, this.camera)
-        } catch (error) {
-          this.reportRuntimeError('AR render failed', error)
-        }
+      if (!frameLockedActive) {
+        this.renderFrame(timestampMs)
       }
 
       this.scheduleRender()
     })
+  }
+
+  private renderFrame(timestampMs: number): void {
+    const deltaSeconds = this.previousRenderTimeMs === null
+      ? 0
+      : Math.max(0, (timestampMs - this.previousRenderTimeMs) / 1000)
+    this.previousRenderTimeMs = timestampMs
+
+    if (this.contextLost) return
+
+    // A failure in one frame's update must never stop the loop: previously
+    // an exception here skipped scheduleRender() and froze the overlay.
+    try {
+      this.updateBackground()
+      this.updateModel(deltaSeconds)
+    } catch (error) {
+      this.reportRuntimeError('AR update failed', error)
+    }
+
+    try {
+      this.renderer.render(this.scene, this.camera)
+    } catch (error) {
+      this.reportRuntimeError('AR render failed', error)
+    }
+  }
+
+  /** Uploads the video's current frame and matches the <video> cover-crop + mirror. */
+  private updateBackground(): void {
+    const video = this.backgroundVideo
+    const texture = this.backgroundTexture
+    if (!video || !texture) return
+
+    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !(video.videoWidth > 0) || !(video.videoHeight > 0)) {
+      this.scene.background = null
+      return
+    }
+
+    const cover = computeBackgroundCoverTransform(
+      this.surfaceWidth,
+      this.surfaceHeight,
+      video.videoWidth,
+      video.videoHeight,
+      true,
+    )
+    texture.repeat.set(cover.repeatX, cover.repeatY)
+    texture.offset.set(cover.offsetX, cover.offsetY)
+    texture.needsUpdate = true
+    this.scene.background = texture
   }
 
   private updateModel(deltaSeconds: number): void {

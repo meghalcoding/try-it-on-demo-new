@@ -11,7 +11,7 @@ import { ForegroundSegmenter } from './ar/occlusion/ForegroundSegmenter'
 import { LightingSampler } from './ar/occlusion/LightEstimator'
 import { GLBLoader, disposeLoadedGLB, type LoadedGLB } from './ar/GLBLoader'
 import { CalibrationPanel, calibrationToSliderValues, identityCalibration } from './components/CalibrationPanel'
-import { DEFAULT_SMOOTHING_SETTINGS, SmoothingPanel, smoothingToSliderValues } from './components/SmoothingPanel'
+import { DEFAULT_MOTION_SYNC_OPTIONS, DEFAULT_SMOOTHING_SETTINGS, SmoothingPanel, smoothingToSliderValues, type MotionSyncOptions } from './components/SmoothingPanel'
 import { FaceOcclusionPanel, faceOcclusionToSliderValues, type OcclusionStatusView } from './components/FaceOcclusionPanel'
 import type { PoseSmoothingSettings } from './ar/PoseSmoother'
 import type { Calibration } from './types/Calibration'
@@ -58,6 +58,7 @@ function TryOnView() {
   const [calibration, setCalibration] = useState<Calibration>(() => identityCalibration())
   const [autoCalibrationResult, setAutoCalibrationResult] = useState<AutoCalibrationResult | null>(null)
   const [smoothingSettings, setSmoothingSettings] = useState<PoseSmoothingSettings>(() => ({ ...DEFAULT_SMOOTHING_SETTINGS }))
+  const [motionSyncOptions, setMotionSyncOptions] = useState<MotionSyncOptions>(() => ({ ...DEFAULT_MOTION_SYNC_OPTIONS }))
   const [faceOcclusionSettings, setFaceOcclusionSettings] = useState<FaceOcclusionSettings>(() => ({ ...DEFAULT_FACE_OCCLUSION_SETTINGS }))
   const [occlusionStatus, setOcclusionStatus] = useState<OcclusionStatusView | null>(null)
   const [, setProductCatalogVersion] = useState(0)
@@ -85,6 +86,8 @@ function TryOnView() {
     glbLoaderRef.current = glbLoader
     renderer.setGlassesCalibration(calibration)
     renderer.setPoseSmoothingSettings(smoothingSettings)
+    renderer.setPoseStabilizationEnabled(motionSyncOptions.stabilization)
+    renderer.setFrameSyncedVideo(motionSyncOptions.frameLocked ? videoRef.current : null)
     renderer.setFaceOcclusionSettings(faceOcclusionSettings)
     renderer.setFacePose(latestFacePoseRef.current)
     renderer.start()
@@ -391,6 +394,10 @@ function TryOnView() {
           selection.bounds,
           latestFacePoseRef.current,
         )
+
+        // Frame-locked compositing: draw this exact video frame together
+        // with the pose tracked from it, inside the same video-frame callback.
+        arRendererRef.current?.renderTrackedFrame()
       },
       onError: (error) => {
         setTrackingError(error instanceof Error ? error.message : 'Face tracking failed.')
@@ -482,7 +489,14 @@ function TryOnView() {
     })
   }
 
+  const updateMotionSyncOptions = (next: MotionSyncOptions) => {
+    setMotionSyncOptions(next)
+    arRendererRef.current?.setPoseStabilizationEnabled(next.stabilization)
+    arRendererRef.current?.setFrameSyncedVideo(next.frameLocked ? videoRef.current : null)
+  }
+
   const resetSmoothing = () => {
+    updateMotionSyncOptions({ ...DEFAULT_MOTION_SYNC_OPTIONS })
     updateSmoothingSettings({ ...DEFAULT_SMOOTHING_SETTINGS }, 'reset')
   }
 
@@ -812,6 +826,8 @@ function TryOnView() {
         />
         <SmoothingPanel
           settings={smoothingSettings}
+          motionSyncOptions={motionSyncOptions}
+          onMotionSyncOptionsChange={updateMotionSyncOptions}
           onChange={updateSmoothingSettings}
           onReset={resetSmoothing}
           onExport={exportSmoothing}
