@@ -5,13 +5,14 @@ import { FaceTracker } from './ar/FaceTracker'
 import { FaceMeshOverlay } from './ar/FaceMeshOverlay'
 import { FaceTrackingState, type TrackingState } from './ar/FaceTrackingState'
 import { VideoFrameScheduler } from './ar/VideoFrameScheduler'
+import { FrameBudgetGovernor, QUALITY_PRESETS, detectCurrentPerformanceTier } from './ar/PerformanceProfile'
 import { FaceDebugOverlay } from './ar/FaceDebugOverlay'
 import { ARRenderer } from './ar/ARRenderer'
 import { ForegroundSegmenter } from './ar/occlusion/ForegroundSegmenter'
 import { LightingSampler } from './ar/occlusion/LightEstimator'
 import { GLBLoader, disposeLoadedGLB, type LoadedGLB } from './ar/GLBLoader'
 import { CalibrationPanel, calibrationToSliderValues, identityCalibration } from './components/CalibrationPanel'
-import { DEFAULT_SMOOTHING_SETTINGS, SmoothingPanel, smoothingToSliderValues } from './components/SmoothingPanel'
+import { DEFAULT_MOTION_SYNC_OPTIONS, DEFAULT_SMOOTHING_SETTINGS, SmoothingPanel, smoothingToSliderValues, type MotionSyncOptions } from './components/SmoothingPanel'
 import { FaceOcclusionPanel, faceOcclusionToSliderValues, type OcclusionStatusView } from './components/FaceOcclusionPanel'
 import type { PoseSmoothingSettings } from './ar/PoseSmoother'
 import type { Calibration } from './types/Calibration'
@@ -53,11 +54,19 @@ function TryOnView() {
   const [cameraMessage, setCameraMessage] = useState('')
   const [trackingState, setTrackingState] = useState<TrackingState>('searching')
   const [showFaceMesh, setShowFaceMesh] = useState(false)
+  const showFaceMeshRef = useRef(false)
+  // Device tier is decided once per page load; the governor adapts within it.
+  const [performanceTier] = useState(detectCurrentPerformanceTier)
+  const qualityPreset = QUALITY_PRESETS[performanceTier]
+  const frameGovernorRef = useRef<FrameBudgetGovernor | null>(null)
+  const lastDebugOverlayMsRef = useRef(0)
+  const [performanceView, setPerformanceView] = useState({ pixelRatio: qualityPreset.maxPixelRatio, frameMs: 0 })
   const [trackingError, setTrackingError] = useState('')
   const [arError, setArError] = useState('')
   const [calibration, setCalibration] = useState<Calibration>(() => identityCalibration())
   const [autoCalibrationResult, setAutoCalibrationResult] = useState<AutoCalibrationResult | null>(null)
   const [smoothingSettings, setSmoothingSettings] = useState<PoseSmoothingSettings>(() => ({ ...DEFAULT_SMOOTHING_SETTINGS }))
+  const [motionSyncOptions, setMotionSyncOptions] = useState<MotionSyncOptions>(() => ({ ...DEFAULT_MOTION_SYNC_OPTIONS }))
   const [faceOcclusionSettings, setFaceOcclusionSettings] = useState<FaceOcclusionSettings>(() => ({ ...DEFAULT_FACE_OCCLUSION_SETTINGS }))
   const [occlusionStatus, setOcclusionStatus] = useState<OcclusionStatusView | null>(null)
   const [, setProductCatalogVersion] = useState(0)
@@ -79,12 +88,20 @@ function TryOnView() {
     const renderer = new ARRenderer(arCanvasRef.current, {
       onContextError: setArError,
       onRuntimeError: setArError,
+      antialias: qualityPreset.antialias,
+      maxPixelRatio: qualityPreset.maxPixelRatio,
+    })
+    frameGovernorRef.current = new FrameBudgetGovernor({
+      maxPixelRatio: qualityPreset.maxPixelRatio,
+      minPixelRatio: qualityPreset.minPixelRatio,
     })
     const glbLoader = new GLBLoader()
     arRendererRef.current = renderer
     glbLoaderRef.current = glbLoader
     renderer.setGlassesCalibration(calibration)
     renderer.setPoseSmoothingSettings(smoothingSettings)
+    renderer.setPoseStabilizationEnabled(motionSyncOptions.stabilization)
+    renderer.setFrameSyncedVideo(motionSyncOptions.frameLocked ? videoRef.current : null)
     renderer.setFaceOcclusionSettings(faceOcclusionSettings)
     renderer.setFacePose(latestFacePoseRef.current)
     renderer.start()
@@ -223,6 +240,15 @@ function TryOnView() {
         lastSignature = signature
         setOcclusionStatus(view)
       }
+
+      const governor = frameGovernorRef.current
+      if (governor) {
+        const pixelRatio = renderer.getPixelRatio()
+        const frameMs = Math.round(governor.getAverageFrameMs())
+        setPerformanceView((previous) =>
+          previous.pixelRatio === pixelRatio && previous.frameMs === frameMs ? previous : { pixelRatio, frameMs },
+        )
+      }
     }, 500)
 
     return () => window.clearInterval(id)
@@ -243,7 +269,11 @@ function TryOnView() {
   }, [])
 
   useEffect(() => {
-    const manager = new CameraManager()
+    const manager = new CameraManager({
+      idealWidth: qualityPreset.cameraWidth,
+      idealHeight: qualityPreset.cameraHeight,
+      idealFrameRate: qualityPreset.cameraFrameRate,
+    })
     cameraManagerRef.current = manager
 
     const tracker = new FaceTracker()
@@ -379,21 +409,40 @@ function TryOnView() {
           arRendererRef.current?.setForegroundMask(null)
         }
 
-        meshOverlayRef.current?.render(
-          result,
-          selection.primaryFaceIndex,
-          video,
-          selection.bounds,
-        )
-        faceDebugOverlayRef.current?.render(
-          result,
-          selection.primaryFaceIndex,
-          selection.bounds,
-          latestFacePoseRef.current,
-        )
+        // The mesh overlay strokes ~2,700 lines: only draw it while visible.
+        if (showFaceMeshRef.current) {
+          meshOverlayRef.current?.render(
+            result,
+            selection.primaryFaceIndex,
+            video,
+            selection.bounds,
+          )
+        }
+        // Text readout: a few updates per second is plenty and avoids a DOM
+        // layout on every camera frame.
+        const nowMs = performance.now()
+        if (nowMs - lastDebugOverlayMsRef.current >= 250) {
+          lastDebugOverlayMsRef.current = nowMs
+          faceDebugOverlayRef.current?.render(
+            result,
+            selection.primaryFaceIndex,
+            selection.bounds,
+            latestFacePoseRef.current,
+          )
+        }
+
+        // Frame-locked compositing: draw this exact video frame together
+        // with the pose tracked from it, inside the same video-frame callback.
+        arRendererRef.current?.renderTrackedFrame()
       },
       onError: (error) => {
         setTrackingError(error instanceof Error ? error.message : 'Face tracking failed.')
+      },
+      onFrameTiming: (durationMs) => {
+        const governor = frameGovernorRef.current
+        if (governor?.record(durationMs)) {
+          arRendererRef.current?.setMaxPixelRatio(governor.getPixelRatio())
+        }
       },
     })
 
@@ -403,6 +452,7 @@ function TryOnView() {
 
   const toggleFaceMesh = () => {
     const nextValue = !showFaceMesh
+    showFaceMeshRef.current = nextValue
     setShowFaceMesh(nextValue)
 
     if (!nextValue) {
@@ -482,7 +532,14 @@ function TryOnView() {
     })
   }
 
+  const updateMotionSyncOptions = (next: MotionSyncOptions) => {
+    setMotionSyncOptions(next)
+    arRendererRef.current?.setPoseStabilizationEnabled(next.stabilization)
+    arRendererRef.current?.setFrameSyncedVideo(next.frameLocked ? videoRef.current : null)
+  }
+
   const resetSmoothing = () => {
+    updateMotionSyncOptions({ ...DEFAULT_MOTION_SYNC_OPTIONS })
     updateSmoothingSettings({ ...DEFAULT_SMOOTHING_SETTINGS }, 'reset')
   }
 
@@ -776,6 +833,7 @@ function TryOnView() {
             <div className="diagnostics-hud__metric"><span>Active eyewear</span><strong>{products.find((p) => p.id === selectedProductId)?.name ?? 'None'}</strong><small>{loadingProductId ? 'GLB loading in progress' : arError || 'Current catalog model'}</small></div>
             <div className="diagnostics-hud__metric"><span>Calibration</span><strong>{autoCalibrationResult ? (autoCalibrationResult.isAutoApplied ? 'Auto-applied' : 'Catalog calibration') : 'Catalog calibration'}</strong><small>{autoCalibrationResult?.warningMessages.join(' · ') || 'Model-specific calibration active'}</small></div>
             <div className="diagnostics-hud__metric"><span>Face occlusion</span><strong>{faceOcclusionSettings.enabled ? 'Enabled' : 'Disabled'}</strong><small>{occlusionStatus ? `Mode ${occlusionStatus.occlusion.occluder.mode} · segmenter ${occlusionStatus.segmenter}` : 'Runtime status available when camera is active'}</small></div>
+            <div className="diagnostics-hud__metric"><span>Performance</span><strong>{performanceTier} tier · {performanceView.pixelRatio.toFixed(2)}x render</strong><small>{performanceView.frameMs > 0 ? `${performanceView.frameMs} ms per frame (tracking + render)` : 'Measured once tracking starts'}</small></div>
             <div className="diagnostics-hud__metric"><span>Pose smoothing</span><strong>{Math.round(smoothingSettings.positionHalfLifeSeconds * 1000)} ms position · {Math.round(smoothingSettings.rotationHalfLifeSeconds * 1000)} ms rotation</strong><small>Configured smoothing half-life values</small></div>
           </div>
           <div className="diagnostics-drawer__actions">
@@ -812,6 +870,8 @@ function TryOnView() {
         />
         <SmoothingPanel
           settings={smoothingSettings}
+          motionSyncOptions={motionSyncOptions}
+          onMotionSyncOptionsChange={updateMotionSyncOptions}
           onChange={updateSmoothingSettings}
           onReset={resetSmoothing}
           onExport={exportSmoothing}

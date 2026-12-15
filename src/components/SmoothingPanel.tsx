@@ -1,8 +1,22 @@
 import { useState } from 'react'
 import type { PoseSmoothingSettings } from '../ar/PoseSmoother'
 
+export interface MotionSyncOptions {
+  /** Adaptive One Euro filter on each tracked pose. */
+  readonly stabilization: boolean
+  /** Draw the camera frame and the glasses from the same tracked frame. */
+  readonly frameLocked: boolean
+}
+
+export const DEFAULT_MOTION_SYNC_OPTIONS: MotionSyncOptions = Object.freeze({
+  stabilization: true,
+  frameLocked: true,
+})
+
 export interface SmoothingPanelProps {
   readonly settings: PoseSmoothingSettings
+  readonly motionSyncOptions: MotionSyncOptions
+  readonly onMotionSyncOptionsChange: (options: MotionSyncOptions) => void
   readonly onChange: (settings: PoseSmoothingSettings) => void
   readonly onReset: () => void
   readonly onExport: () => void
@@ -69,6 +83,8 @@ function fromSliderValue(sliderValue: number, spec: SliderSpec): number {
 
 export function SmoothingPanel({
   settings,
+  motionSyncOptions,
+  onMotionSyncOptionsChange,
   onChange,
   onReset,
   onExport,
@@ -90,9 +106,10 @@ export function SmoothingPanel({
           <p className="eyebrow">Motion</p>
           <h2>Tracking smoothing</h2>
           <p className="smoothing-panel__description">
-            Defaults to 0 (instant, zero-latency): the glasses snap to the tracked face every
-            frame with no smoothing, so they look stuck to the face. Raise these only if landmark
-            jitter becomes distracting; each step trades some immediacy for smoother motion.
+            Adaptive stabilization (One Euro filter) removes jitter when the head is still and
+            opens up during fast motion so the glasses keep up. Frame-locked video draws the camera
+            image and the glasses from the same tracked frame, so the glasses never trail the face.
+            The extra half-life sliders below default to 0 and only add further smoothing.
           </p>
         </div>
         <span className="calibration-panel__active" aria-live="polite">
@@ -101,6 +118,22 @@ export function SmoothingPanel({
       </div>
 
       <div className="calibration-panel__controls">
+        <label className="calibration-control">
+          <input
+            type="checkbox"
+            checked={motionSyncOptions.stabilization}
+            onChange={(event) => onMotionSyncOptionsChange({ ...motionSyncOptions, stabilization: event.target.checked })}
+          />{' '}
+          Adaptive stabilization (One Euro)
+        </label>
+        <label className="calibration-control">
+          <input
+            type="checkbox"
+            checked={motionSyncOptions.frameLocked}
+            onChange={(event) => onMotionSyncOptionsChange({ ...motionSyncOptions, frameLocked: event.target.checked })}
+          />{' '}
+          Frame-locked video (glasses and face from the same frame)
+        </label>
         {SLIDER_SPECS.map((spec) => {
           const value = settings[spec.key]
           const sliderValue = toSliderValue(value, spec)

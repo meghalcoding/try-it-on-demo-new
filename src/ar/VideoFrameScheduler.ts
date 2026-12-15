@@ -3,6 +3,8 @@ import type { FaceTracker, FaceTrackerRuntimeResult } from './FaceTracker'
 export interface VideoFrameSchedulerOptions {
   readonly onFrame: (runtimeResult: FaceTrackerRuntimeResult) => void
   readonly onError?: (error: unknown) => void
+  /** Wall time spent on one frame: inference plus everything onFrame did (ms). */
+  readonly onFrameTiming?: (durationMs: number) => void
 }
 
 /**
@@ -120,9 +122,11 @@ export class VideoFrameScheduler {
     }
 
     try {
+      const startMs = performance.now()
       const runtimeResult = this.tracker.processVideoFrame(this.video, timestampMs)
       this.lastProcessedTimestampMs = timestampMs
       this.options.onFrame(runtimeResult)
+      this.options.onFrameTiming?.(performance.now() - startMs)
     } catch (error) {
       this.reportError(error)
     }
