@@ -2,11 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import { CameraError, CameraManager } from './ar/CameraManager'
 import { FaceTracker } from './ar/FaceTracker'
-import { FaceMeshOverlay } from './ar/FaceMeshOverlay'
 import { FaceTrackingState, type TrackingState } from './ar/FaceTrackingState'
 import { VideoFrameScheduler } from './ar/VideoFrameScheduler'
 import { FrameTimeMeter, QUALITY_PRESETS, detectCurrentPerformanceTier } from './ar/PerformanceProfile'
-import { FaceDebugOverlay } from './ar/FaceDebugOverlay'
 import { ARRenderer } from './ar/ARRenderer'
 import { ForegroundSegmenter } from './ar/occlusion/ForegroundSegmenter'
 import { LightingSampler } from './ar/occlusion/LightEstimator'
@@ -40,9 +38,7 @@ function TryOnView() {
   const cameraManagerRef = useRef<CameraManager | null>(null)
   const faceTrackerRef = useRef<FaceTracker | null>(null)
   const trackingStateRef = useRef(new FaceTrackingState())
-  const meshOverlayRef = useRef<FaceMeshOverlay | null>(null)
   const frameSchedulerRef = useRef<VideoFrameScheduler | null>(null)
-  const faceDebugOverlayRef = useRef<FaceDebugOverlay | null>(null)
   const arRendererRef = useRef<ARRenderer | null>(null)
   const glbLoaderRef = useRef<GLBLoader | null>(null)
   const segmenterRef = useRef<ForegroundSegmenter | null>(null)
@@ -53,13 +49,10 @@ function TryOnView() {
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
   const [cameraMessage, setCameraMessage] = useState('')
   const [trackingState, setTrackingState] = useState<TrackingState>('searching')
-  const [showFaceMesh, setShowFaceMesh] = useState(false)
-  const showFaceMeshRef = useRef(false)
   // Device tier is decided once per page load; the governor adapts within it.
   const [performanceTier] = useState(detectCurrentPerformanceTier)
   const qualityPreset = QUALITY_PRESETS[performanceTier]
   const frameTimeMeterRef = useRef(new FrameTimeMeter())
-  const lastDebugOverlayMsRef = useRef(0)
   const [performanceView, setPerformanceView] = useState({ pixelRatio: 0, frameMs: 0 })
   const [trackingError, setTrackingError] = useState('')
   const [arError, setArError] = useState('')
@@ -268,12 +261,8 @@ function TryOnView() {
     cameraManagerRef.current = manager
 
     const tracker = new FaceTracker()
-    const meshOverlay = new FaceMeshOverlay()
-    const debugOverlay = new FaceDebugOverlay()
     faceTrackerRef.current = tracker
     segmenterRef.current = new ForegroundSegmenter()
-    meshOverlayRef.current = meshOverlay
-    faceDebugOverlayRef.current = debugOverlay
 
     if (videoRef.current) {
       manager.attachVideoElement(videoRef.current)
@@ -289,13 +278,9 @@ function TryOnView() {
       tracker.dispose()
       segmenterRef.current?.dispose()
       segmenterRef.current = null
-      meshOverlay.dispose()
-      debugOverlay.dispose()
       manager.dispose()
       cameraManagerRef.current = null
       faceTrackerRef.current = null
-      meshOverlayRef.current = null
-      faceDebugOverlayRef.current = null
       for (const objectUrl of uploadedObjectUrlsRef.current) {
         URL.revokeObjectURL(objectUrl)
       }
@@ -400,28 +385,6 @@ function TryOnView() {
           arRendererRef.current?.setForegroundMask(null)
         }
 
-        // The mesh overlay strokes ~2,700 lines: only draw it while visible.
-        if (showFaceMeshRef.current) {
-          meshOverlayRef.current?.render(
-            result,
-            selection.primaryFaceIndex,
-            video,
-            selection.bounds,
-          )
-        }
-        // Text readout: a few updates per second is plenty and avoids a DOM
-        // layout on every camera frame.
-        const nowMs = performance.now()
-        if (nowMs - lastDebugOverlayMsRef.current >= 250) {
-          lastDebugOverlayMsRef.current = nowMs
-          faceDebugOverlayRef.current?.render(
-            result,
-            selection.primaryFaceIndex,
-            selection.bounds,
-            latestFacePoseRef.current,
-          )
-        }
-
         // Frame-locked compositing: draw this exact video frame together
         // with the pose tracked from it, inside the same video-frame callback.
         arRendererRef.current?.renderTrackedFrame()
@@ -436,16 +399,6 @@ function TryOnView() {
 
     frameSchedulerRef.current = scheduler
     scheduler.start()
-  }
-
-  const toggleFaceMesh = () => {
-    const nextValue = !showFaceMesh
-    showFaceMeshRef.current = nextValue
-    setShowFaceMesh(nextValue)
-
-    if (!nextValue) {
-      meshOverlayRef.current?.clear()
-    }
   }
 
   const startCamera = async () => {
@@ -657,11 +610,8 @@ function TryOnView() {
     arRendererRef.current?.setFacePose(null)
     arRendererRef.current?.setFaceLandmarks(null)
     arRendererRef.current?.setForegroundMask(null)
-    meshOverlayRef.current?.clear()
-    faceDebugOverlayRef.current?.clear()
     trackingStateRef.current.reset()
     setTrackingState('searching')
-    setShowFaceMesh(false)
     setTrackingError('')
     setArError('')
     cameraManagerRef.current?.stop()
@@ -689,30 +639,7 @@ function TryOnView() {
             className="ar-renderer-canvas"
             aria-hidden="true"
           />
-          <canvas
-            ref={(canvas) => {
-              if (canvas && meshOverlayRef.current) {
-                meshOverlayRef.current.attach(canvas)
-                const rect = canvas.parentElement?.getBoundingClientRect()
-                if (rect) meshOverlayRef.current.resize(rect.width, rect.height)
-              }
-            }}
-            className={`face-mesh-overlay ${showFaceMesh ? 'face-mesh-overlay--visible' : ''}`}
-            aria-hidden="true"
-          />
           <div className="camera-overlay" aria-hidden="true" />
-          <pre
-            ref={(element) => {
-              if (element && faceDebugOverlayRef.current) {
-                faceDebugOverlayRef.current.attach(element)
-              }
-            }}
-            className="face-debug-overlay"
-            aria-label="Face tracking diagnostics"
-          >
-            Face: searching
-            {'\n'}Pose: unavailable
-          </pre>
         </div>
 
         {arError && cameraState === 'active' && (
@@ -749,9 +676,6 @@ function TryOnView() {
             <div className="camera-active-controls">
               <span className="camera-active-controls__status">Camera ready</span>
               <span className={`tracking-status tracking-status--${trackingState}`}>Face: {trackingState}</span>
-              <button type="button" className="camera-permission__button camera-permission__button--secondary" onClick={toggleFaceMesh}>
-                {showFaceMesh ? 'Hide Face Mesh' : 'Show Face Mesh'}
-              </button>
               <button type="button" className="camera-permission__button camera-permission__button--secondary" onClick={stopCamera}>
                 Stop Camera
               </button>
@@ -826,7 +750,6 @@ function TryOnView() {
           </div>
           <div className="diagnostics-drawer__actions">
             <button type="button" onClick={exportCalibration}>Save this fit</button>
-            <button type="button" onClick={toggleFaceMesh}>{showFaceMesh ? 'Hide face mesh' : 'Developer testing · Face mesh'}</button>
           </div>
         <GLBUploadPanel
           folderSelected={modelsFolderRef.current !== null}

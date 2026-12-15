@@ -15,7 +15,6 @@ import {
 import { buildEarGeometry, buildSkullGeometry } from './occlusion/HeadProxy'
 import { FaceSurfaceReconstructor, type ReconstructionPose } from './occlusion/FaceSurfaceReconstructor'
 import {
-  createDebugMaterial,
   createDepthOnlyMaterial,
   createFaceDepthMaterial,
   setDepthOnlyPush,
@@ -80,8 +79,6 @@ export class FaceOccluder {
   private readonly faceMesh: THREE.Mesh
   private readonly skullMesh: THREE.Mesh
   private readonly earMesh: THREE.Mesh
-  private readonly debugMeshes: THREE.Mesh[]
-  private readonly debugMaterials: THREE.MeshBasicMaterial[]
 
   private readonly legacy = new LegacyFaceOccluder()
   private readonly reconstructor = new FaceSurfaceReconstructor()
@@ -116,20 +113,9 @@ export class FaceOccluder {
     this.skullMesh = this.makeDepthMesh(this.skullGeometry, this.skullMaterial, 'HeadOccluder')
     this.earMesh = this.makeDepthMesh(this.earGeometry, this.earMaterial, 'EarOccluder')
 
-    this.debugMaterials = [
-      createDebugMaterial(0x2bd4ff, true),
-      createDebugMaterial(0xffb020, false),
-      createDebugMaterial(0xff4d8d, false),
-    ]
-    this.debugMeshes = [
-      this.makeDebugMesh(this.faceGeometry, this.debugMaterials[0], 'FaceOccluderDebug'),
-      this.makeDebugMesh(this.skullGeometry, this.debugMaterials[1], 'HeadOccluderDebug'),
-      this.makeDebugMesh(this.earGeometry, this.debugMaterials[2], 'EarOccluderDebug'),
-    ]
-
     this.poseGroup.name = 'FaceOccluderPoseRoot'
     this.poseGroup.visible = false
-    this.poseGroup.add(this.faceMesh, this.skullMesh, this.earMesh, ...this.debugMeshes)
+    this.poseGroup.add(this.faceMesh, this.skullMesh, this.earMesh)
 
     const legacyObject = this.legacy.getObject3D()
     legacyObject.visible = false
@@ -323,7 +309,6 @@ export class FaceOccluder {
     this.faceMaterial.dispose()
     this.skullMaterial.dispose()
     this.earMaterial.dispose()
-    for (const material of this.debugMaterials) material.dispose()
   }
 
   private applySettingsToScene(): void {
@@ -335,9 +320,6 @@ export class FaceOccluder {
     this.faceMesh.visible = true
     this.skullMesh.visible = s.headProxyEnabled
     this.earMesh.visible = s.earProxyEnabled
-    this.debugMeshes[0].visible = s.debugShowOccluders
-    this.debugMeshes[1].visible = s.debugShowOccluders && s.headProxyEnabled
-    this.debugMeshes[2].visible = s.debugShowOccluders && s.earProxyEnabled
   }
 
   private makeDepthMesh(
@@ -349,19 +331,6 @@ export class FaceOccluder {
     mesh.name = name
     mesh.renderOrder = DEPTH_RENDER_ORDER
     mesh.frustumCulled = false
-    return mesh
-  }
-
-  private makeDebugMesh(
-    geometry: THREE.BufferGeometry,
-    material: THREE.Material,
-    name: string,
-  ): THREE.Mesh {
-    const mesh = new THREE.Mesh(geometry, material)
-    mesh.name = name
-    mesh.renderOrder = 100
-    mesh.frustumCulled = false
-    mesh.visible = false
     return mesh
   }
 }

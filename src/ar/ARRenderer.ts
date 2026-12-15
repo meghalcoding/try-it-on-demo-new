@@ -20,6 +20,8 @@ import type { Calibration } from '../types/Calibration'
 import { ForegroundOcclusion } from './occlusion/ForegroundOcclusion'
 import type { ForegroundMaskFrame } from './occlusion/ForegroundSegmenter'
 import { ContactShadow } from './occlusion/ContactShadow'
+import { TempleArmVisibility } from './occlusion/TempleArmVisibility'
+import { facePoseToThreeJsTransform } from './coordinateTransform'
 import { CANONICAL_TRIANGLES } from './occlusion/canonicalFaceModel'
 import { matchedVerticalFovDeg } from './occlusion/TrackerProjection'
 import {
@@ -100,6 +102,7 @@ export class ARRenderer {
   private readonly faceOccluder: FaceOccluder
   private readonly foreground: ForegroundOcclusion
   private readonly contactShadow: ContactShadow
+  private readonly templeArms = new TempleArmVisibility()
   private readonly heightField = new FaceHeightField()
   private readonly lightingSmoother = new LightingSmoother()
   private glassesCalibration: Calibration | null = null
@@ -145,7 +148,6 @@ export class ARRenderer {
 
     this.scene = new THREE.Scene()
     this.scene.add(this.faceOccluder.getObject3D())
-    this.scene.add(this.foreground.getDebugObject())
     this.scene.add(...this.contactShadow.getSceneObjects())
     this.applyOcclusionSettings(DEFAULT_FACE_OCCLUSION_SETTINGS)
 
@@ -234,7 +236,7 @@ export class ARRenderer {
   }
 
   private effectivePixelRatio(): number {
-    return Math.min(window.devicePixelRatio || 1, this.maxPixelRatio)
+    return Math.min(devicePixelRatio || 1, this.maxPixelRatio)
   }
 
   getScene(): THREE.Scene {
@@ -278,6 +280,7 @@ export class ARRenderer {
     this.scene.add(this.model)
 
     this.foreground.attach(this.model)
+    this.templeArms.attach(this.model)
     this.contactShadow.setCasterRoot(this.model)
     try {
       this.frameSamples = collectFrameSamples(this.model)
@@ -661,6 +664,13 @@ export class ARRenderer {
     this.model.quaternion.copy(anchoredTransform.quaternion)
     this.model.scale.setScalar(anchoredTransform.scale)
     this.model.visible = true
+
+    if (this.settings.enabled) {
+      const face = facePoseToThreeJsTransform(smoothedPose)
+      this.templeArms.update(this.camera, face.position, face.quaternion, face.scale, this.model)
+    } else {
+      this.templeArms.disable()
+    }
 
     this.tmpWorldPosition.set(smoothedPose.position.x, smoothedPose.position.y, smoothedPose.position.z)
     this.contactShadow.update(true, this.tmpWorldPosition)
