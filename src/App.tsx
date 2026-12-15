@@ -5,7 +5,7 @@ import { FaceTracker } from './ar/FaceTracker'
 import { FaceMeshOverlay } from './ar/FaceMeshOverlay'
 import { FaceTrackingState, type TrackingState } from './ar/FaceTrackingState'
 import { VideoFrameScheduler } from './ar/VideoFrameScheduler'
-import { FrameBudgetGovernor, QUALITY_PRESETS, detectCurrentPerformanceTier } from './ar/PerformanceProfile'
+import { FrameTimeMeter, QUALITY_PRESETS, detectCurrentPerformanceTier } from './ar/PerformanceProfile'
 import { FaceDebugOverlay } from './ar/FaceDebugOverlay'
 import { ARRenderer } from './ar/ARRenderer'
 import { ForegroundSegmenter } from './ar/occlusion/ForegroundSegmenter'
@@ -58,9 +58,9 @@ function TryOnView() {
   // Device tier is decided once per page load; the governor adapts within it.
   const [performanceTier] = useState(detectCurrentPerformanceTier)
   const qualityPreset = QUALITY_PRESETS[performanceTier]
-  const frameGovernorRef = useRef<FrameBudgetGovernor | null>(null)
+  const frameTimeMeterRef = useRef(new FrameTimeMeter())
   const lastDebugOverlayMsRef = useRef(0)
-  const [performanceView, setPerformanceView] = useState({ pixelRatio: qualityPreset.maxPixelRatio, frameMs: 0 })
+  const [performanceView, setPerformanceView] = useState({ pixelRatio: 0, frameMs: 0 })
   const [trackingError, setTrackingError] = useState('')
   const [arError, setArError] = useState('')
   const [calibration, setCalibration] = useState<Calibration>(() => identityCalibration())
@@ -88,12 +88,6 @@ function TryOnView() {
     const renderer = new ARRenderer(arCanvasRef.current, {
       onContextError: setArError,
       onRuntimeError: setArError,
-      antialias: qualityPreset.antialias,
-      maxPixelRatio: qualityPreset.maxPixelRatio,
-    })
-    frameGovernorRef.current = new FrameBudgetGovernor({
-      maxPixelRatio: qualityPreset.maxPixelRatio,
-      minPixelRatio: qualityPreset.minPixelRatio,
     })
     const glbLoader = new GLBLoader()
     arRendererRef.current = renderer
@@ -241,14 +235,11 @@ function TryOnView() {
         setOcclusionStatus(view)
       }
 
-      const governor = frameGovernorRef.current
-      if (governor) {
-        const pixelRatio = renderer.getPixelRatio()
-        const frameMs = Math.round(governor.getAverageFrameMs())
-        setPerformanceView((previous) =>
-          previous.pixelRatio === pixelRatio && previous.frameMs === frameMs ? previous : { pixelRatio, frameMs },
-        )
-      }
+      const pixelRatio = renderer.getPixelRatio()
+      const frameMs = Math.round(frameTimeMeterRef.current.getAverageFrameMs())
+      setPerformanceView((previous) =>
+        previous.pixelRatio === pixelRatio && previous.frameMs === frameMs ? previous : { pixelRatio, frameMs },
+      )
     }, 500)
 
     return () => window.clearInterval(id)
@@ -439,10 +430,7 @@ function TryOnView() {
         setTrackingError(error instanceof Error ? error.message : 'Face tracking failed.')
       },
       onFrameTiming: (durationMs) => {
-        const governor = frameGovernorRef.current
-        if (governor?.record(durationMs)) {
-          arRendererRef.current?.setMaxPixelRatio(governor.getPixelRatio())
-        }
+        frameTimeMeterRef.current.record(durationMs)
       },
     })
 
@@ -833,7 +821,7 @@ function TryOnView() {
             <div className="diagnostics-hud__metric"><span>Active eyewear</span><strong>{products.find((p) => p.id === selectedProductId)?.name ?? 'None'}</strong><small>{loadingProductId ? 'GLB loading in progress' : arError || 'Current catalog model'}</small></div>
             <div className="diagnostics-hud__metric"><span>Calibration</span><strong>{autoCalibrationResult ? (autoCalibrationResult.isAutoApplied ? 'Auto-applied' : 'Catalog calibration') : 'Catalog calibration'}</strong><small>{autoCalibrationResult?.warningMessages.join(' · ') || 'Model-specific calibration active'}</small></div>
             <div className="diagnostics-hud__metric"><span>Face occlusion</span><strong>{faceOcclusionSettings.enabled ? 'Enabled' : 'Disabled'}</strong><small>{occlusionStatus ? `Mode ${occlusionStatus.occlusion.occluder.mode} · segmenter ${occlusionStatus.segmenter}` : 'Runtime status available when camera is active'}</small></div>
-            <div className="diagnostics-hud__metric"><span>Performance</span><strong>{performanceTier} tier · {performanceView.pixelRatio.toFixed(2)}x render</strong><small>{performanceView.frameMs > 0 ? `${performanceView.frameMs} ms per frame (tracking + render)` : 'Measured once tracking starts'}</small></div>
+            <div className="diagnostics-hud__metric"><span>Performance</span><strong>{performanceTier} tier · glasses at {performanceView.pixelRatio.toFixed(2)}x</strong><small>{performanceView.frameMs > 0 ? `${performanceView.frameMs} ms per frame (tracking + render)` : 'Measured once tracking starts'}</small></div>
             <div className="diagnostics-hud__metric"><span>Pose smoothing</span><strong>{Math.round(smoothingSettings.positionHalfLifeSeconds * 1000)} ms position · {Math.round(smoothingSettings.rotationHalfLifeSeconds * 1000)} ms rotation</strong><small>Configured smoothing half-life values</small></div>
           </div>
           <div className="diagnostics-drawer__actions">

@@ -1,12 +1,10 @@
 /**
- * Device performance tiers and a runtime frame-budget governor.
+ * Device performance tiers.
  *
- * Low-end Android phones are typically limited by three things in this app:
- * the size of the camera frame MediaPipe has to upload and convert every
- * frame, the number of pixels WebGL has to shade (devicePixelRatio 2–3
- * screens), and MSAA. The tier picks safe starting values for all three, and
- * the governor then lowers the render resolution further if the measured
- * per-frame work still does not fit the camera's frame interval.
+ * On low-end Android phones the per-frame cost that can be cut without any
+ * visible effect on the glasses is the camera capture size: MediaPipe has to
+ * upload and convert every camera frame before its model (which runs at a
+ * fixed small input size) sees it.
  */
 export type PerformanceTier = 'low' | 'medium' | 'high'
 
@@ -18,42 +16,20 @@ export interface DeviceHints {
 }
 
 export interface QualityPreset {
-  /** Upper bound for the WebGL drawing-buffer pixel ratio. */
-  readonly maxPixelRatio: number
-  /** Lowest pixel ratio the governor may drop to. */
-  readonly minPixelRatio: number
-  /** MSAA. Fixed for the lifetime of a WebGL context. */
-  readonly antialias: boolean
   readonly cameraWidth: number
   readonly cameraHeight: number
   readonly cameraFrameRate: number
 }
 
+/**
+ * Only the camera capture size varies by tier. The glasses are always
+ * rendered at full device resolution (pixel ratio up to 2) with MSAA: their
+ * sharpness is the product, so it is never traded for speed.
+ */
 export const QUALITY_PRESETS: Readonly<Record<PerformanceTier, QualityPreset>> = Object.freeze({
-  low: Object.freeze({
-    maxPixelRatio: 1,
-    minPixelRatio: 0.75,
-    antialias: false,
-    cameraWidth: 640,
-    cameraHeight: 480,
-    cameraFrameRate: 30,
-  }),
-  medium: Object.freeze({
-    maxPixelRatio: 1.5,
-    minPixelRatio: 1,
-    antialias: true,
-    cameraWidth: 960,
-    cameraHeight: 540,
-    cameraFrameRate: 30,
-  }),
-  high: Object.freeze({
-    maxPixelRatio: 2,
-    minPixelRatio: 1,
-    antialias: true,
-    cameraWidth: 1280,
-    cameraHeight: 720,
-    cameraFrameRate: 30,
-  }),
+  low: Object.freeze({ cameraWidth: 640, cameraHeight: 480, cameraFrameRate: 30 }),
+  medium: Object.freeze({ cameraWidth: 960, cameraHeight: 540, cameraFrameRate: 30 }),
+  high: Object.freeze({ cameraWidth: 1280, cameraHeight: 720, cameraFrameRate: 30 }),
 })
 
 export function detectPerformanceTier(hints: DeviceHints): PerformanceTier {
@@ -81,84 +57,19 @@ export function detectCurrentPerformanceTier(): PerformanceTier {
   })
 }
 
-export interface FrameBudgetGovernorOptions {
-  readonly maxPixelRatio: number
-  readonly minPixelRatio: number
-  /** Target per-frame work (tracking + render), ms. */
-  readonly budgetMs?: number
-  readonly step?: number
-}
-
 /** EMA weight for each new frame-time sample. */
 const SAMPLE_WEIGHT = 0.1
-/** Frames the average must stay over budget before stepping down (~1 s at 30 fps). */
-const DOWNGRADE_FRAMES = 30
-/** Frames the average must stay well under budget before stepping up (~5 s). */
-const UPGRADE_FRAMES = 150
-const UPGRADE_HEADROOM = 0.55
 
-/**
- * Lowers the render pixel ratio when per-frame work stays over budget and
- * raises it again, slowly, when there is plenty of headroom. Hysteresis keeps
- * it from oscillating.
- */
-export class FrameBudgetGovernor {
-  private readonly maxPixelRatio: number
-  private readonly minPixelRatio: number
-  private readonly budgetMs: number
-  private readonly step: number
-  private pixelRatio: number
+/** Smoothed per-frame work time (tracking + render), for diagnostics. */
+export class FrameTimeMeter {
   private averageMs: number | null = null
-  private overBudgetFrames = 0
-  private underBudgetFrames = 0
 
-  constructor(options: FrameBudgetGovernorOptions) {
-    this.maxPixelRatio = options.maxPixelRatio
-    this.minPixelRatio = Math.min(options.minPixelRatio, options.maxPixelRatio)
-    this.budgetMs = options.budgetMs ?? 26
-    this.step = options.step ?? 0.25
-    this.pixelRatio = this.maxPixelRatio
-  }
-
-  getPixelRatio(): number {
-    return this.pixelRatio
+  record(frameMs: number): void {
+    if (!Number.isFinite(frameMs) || frameMs < 0) return
+    this.averageMs = this.averageMs === null ? frameMs : this.averageMs + SAMPLE_WEIGHT * (frameMs - this.averageMs)
   }
 
   getAverageFrameMs(): number {
     return this.averageMs ?? 0
-  }
-
-  /** Feed one frame's work time. Returns true when the pixel ratio changed. */
-  record(frameMs: number): boolean {
-    if (!Number.isFinite(frameMs) || frameMs < 0) return false
-    this.averageMs = this.averageMs === null ? frameMs : this.averageMs + SAMPLE_WEIGHT * (frameMs - this.averageMs)
-
-    if (this.averageMs > this.budgetMs) {
-      this.overBudgetFrames += 1
-      this.underBudgetFrames = 0
-    } else if (this.averageMs < this.budgetMs * UPGRADE_HEADROOM) {
-      this.underBudgetFrames += 1
-      this.overBudgetFrames = 0
-    } else {
-      this.overBudgetFrames = 0
-      this.underBudgetFrames = 0
-    }
-
-    if (this.overBudgetFrames >= DOWNGRADE_FRAMES && this.pixelRatio > this.minPixelRatio) {
-      this.pixelRatio = Math.max(this.minPixelRatio, this.pixelRatio - this.step)
-      this.overBudgetFrames = 0
-      // Let the new resolution settle before judging again.
-      this.averageMs = null
-      return true
-    }
-
-    if (this.underBudgetFrames >= UPGRADE_FRAMES && this.pixelRatio < this.maxPixelRatio) {
-      this.pixelRatio = Math.min(this.maxPixelRatio, this.pixelRatio + this.step)
-      this.underBudgetFrames = 0
-      this.averageMs = null
-      return true
-    }
-
-    return false
   }
 }
